@@ -1,4 +1,6 @@
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -13,13 +15,19 @@ from app.schemas.board_item import (
     BoardItemsReorder,
 )
 from app.schemas.pictogram import PictogramResponse
-from app.services.pictogram_storage import create_pictogram_signed_url
+from app.services.pictogram_storage import (
+    CUSTOM_BUCKET_NAME,
+    INSTITUTIONAL_BUCKET_NAME,
+    resolve_pictogram_image,
+)
 
 
 router = APIRouter(
     prefix="/boards",
     tags=["Board Items"],
 )
+
+logger = logging.getLogger(__name__)
 
 
 def get_accessible_board(
@@ -74,12 +82,28 @@ def build_board_item_response(
 ):
     """Monta a resposta com os dados do item e do pictograma."""
 
-    image_url = pictogram.image_url
+    bucket_name = (
+        CUSTOM_BUCKET_NAME
+        if pictogram.profile_id is not None
+        else INSTITUTIONAL_BUCKET_NAME
+    )
 
-    if pictogram.profile_id is not None:
-        image_url = create_pictogram_signed_url(
-            pictogram.storage_path
+    try:
+        image_url = resolve_pictogram_image(
+            image_url=pictogram.image_url,
+            storage_path=pictogram.storage_path,
+            bucket_name=bucket_name,
+            expected_profile_id=pictogram.profile_id,
         )
+    except Exception as error:
+        logger.exception(
+            "Failed to resolve image for board pictogram %s",
+            pictogram.id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Não foi possível acessar a imagem.",
+        ) from error
 
     return BoardItemResponse(
         id=board_item.id,
@@ -126,6 +150,7 @@ def add_board_item(
         select(
             Pictogram,
             Category.name.label("category_name"),
+            Category.is_active.label("category_is_active"),
         )
         .join(Category, Pictogram.category_id == Category.id)
         .where(Pictogram.id == item_data.pictogram_id)
@@ -139,12 +164,21 @@ def add_board_item(
             detail="Pictograma nao encontrado.",
         )
 
-    pictogram, category_name = pictogram_row
+    pictogram, category_name, category_is_active = pictogram_row
 
     # Impede o uso de pictogramas de outro perfil.
     if (
         pictogram.profile_id is not None
         and pictogram.profile_id != board.profile_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pictograma nao encontrado.",
+        )
+
+    # A desativacao do catalogo bloqueia somente novos usos institucionais.
+    if pictogram.profile_id is None and (
+        not pictogram.is_active or not category_is_active
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

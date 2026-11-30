@@ -20,7 +20,7 @@ from app.schemas.profile import (
     ProfileUpdate,
     ProfileResponse,
 )
-from app.services.pictogram_storage import delete_pictogram_image
+from app.services.pictogram_storage import delete_custom_pictogram_image
 
 logger = logging.getLogger(__name__)
 
@@ -203,11 +203,27 @@ def delete_profile(
 
     # 8. Remove as imagens do Supabase.
     for storage_path in storage_paths:
+        profile_prefix = f"{profile_id}/"
+        if (
+            not storage_path.startswith(profile_prefix)
+            or "/" in storage_path[len(profile_prefix):]
+            or "\\" in storage_path
+        ):
+            logger.error(
+                "Profile %s was deleted, but skipped custom pictogram path "
+                "that does not belong to it; orphan candidate path=%s",
+                profile_id,
+                storage_path,
+            )
+            continue
+
         try:
-            delete_pictogram_image(storage_path)
+            delete_custom_pictogram_image(storage_path)
         except Exception:
             logger.exception(
-                "Failed to delete profile pictogram from storage: %s",
+                "Profile %s was deleted, but its custom pictogram Storage "
+                "object could not be removed; orphan candidate path=%s",
+                profile_id,
                 storage_path,
             )
 

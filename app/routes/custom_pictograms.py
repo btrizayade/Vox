@@ -20,11 +20,12 @@ from app.dependencies import get_current_user
 from app.models import BoardItem, Category, Pictogram, Profile, User
 from app.schemas.pictogram import PictogramResponse
 from app.services.pictogram_storage import (
-    BUCKET_NAME,
+    CUSTOM_BUCKET_NAME,
+    INSTITUTIONAL_BUCKET_NAME,
     MAX_UPLOAD_SIZE,
-    create_pictogram_signed_url,
-    delete_pictogram_image,
+    delete_custom_pictogram_image,
     process_pictogram_image,
+    resolve_pictogram_image,
     upload_pictogram_image,
 )
 
@@ -62,7 +63,7 @@ def cleanup_storage_object(storage_path: str) -> None:
     """Tenta remover um arquivo enviado quando ocorre uma falha."""
 
     try:
-        delete_pictogram_image(storage_path)
+        delete_custom_pictogram_image(storage_path)
     except Exception:
         logger.exception(
             "Failed to clean up storage object: %s",
@@ -76,23 +77,28 @@ def build_pictogram_response(
 ) -> PictogramResponse:
     """Monta a resposta com a URL apropriada para a imagem."""
 
-    image_url = pictogram.image_url
+    bucket_name = (
+        CUSTOM_BUCKET_NAME
+        if pictogram.profile_id is not None
+        else INSTITUTIONAL_BUCKET_NAME
+    )
 
-    if pictogram.profile_id is not None:
-        try:
-            image_url = create_pictogram_signed_url(
-                pictogram.storage_path
-            )
-        except Exception as error:
-            logger.exception(
-                "Failed to generate signed URL for pictogram %s",
-                pictogram.id,
-            )
-
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Nao foi possivel acessar a imagem.",
-            ) from error
+    try:
+        image_url = resolve_pictogram_image(
+            image_url=pictogram.image_url,
+            storage_path=pictogram.storage_path,
+            bucket_name=bucket_name,
+            expected_profile_id=pictogram.profile_id,
+        )
+    except Exception as error:
+        logger.exception(
+            "Failed to resolve image for pictogram %s",
+            pictogram.id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Não foi possível acessar a imagem.",
+        ) from error
 
     return PictogramResponse(
         id=pictogram.id,
@@ -112,7 +118,7 @@ def build_pictogram_response(
 async def create_custom_pictogram(
     profile_id: int,
     name: str = Form(..., min_length=1, max_length=100),
-    category_id: int = Form(...),
+    category_id: int = Form(..., gt=0),
     image: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
@@ -143,7 +149,7 @@ async def create_custom_pictogram(
     # 2. Confere se a categoria existe.
     category = db.get(Category, category_id)
 
-    if category is None:
+    if category is None or not category.is_active:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Categoria nao encontrada.",
@@ -287,7 +293,12 @@ def list_profile_pictograms(
             or_(
                 Pictogram.profile_id.is_(None),
                 Pictogram.profile_id == profile_id,
-            )
+            ),
+            Category.is_active.is_(True),
+            or_(
+                Pictogram.profile_id.is_not(None),
+                Pictogram.is_active.is_(True),
+            ),
         )
         .order_by(Pictogram.id)
     )
@@ -352,6 +363,18 @@ def delete_custom_pictogram(
             detail="Pictograma personalizado nao encontrado.",
         )
 
+    storage_path = pictogram.storage_path
+    if (
+        not storage_path
+        or not storage_path.startswith(f"{profile_id}/")
+        or "/" in storage_path[len(f"{profile_id}/"):]
+        or "\\" in storage_path
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="O caminho da imagem não pertence ao perfil.",
+        )
+
     # 3. Verifica se o pictograma esta sendo utilizado.
     board_item = db.execute(
         select(BoardItem.id).where(
@@ -364,8 +387,6 @@ def delete_custom_pictogram(
             status_code=status.HTTP_409_CONFLICT,
             detail="Remova o pictograma das pranchas antes de exclui-lo.",
         )
-
-    storage_path = pictogram.storage_path
 
     # 4. Exclui primeiro o registro do banco.
     db.delete(pictogram)
@@ -381,8 +402,14 @@ def delete_custom_pictogram(
         ) from error
 
     # 5. Depois remove o arquivo do Supabase.
-    # Se a remocao falhar, o registro ja foi excluido do banco.
-    # O erro fica registrado para uma futura limpeza do Storage.
-    cleanup_storage_object(storage_path)
+    try:
+        delete_custom_pictogram_image(storage_path)
+    except Exception:
+        logger.exception(
+            "Database record for custom pictogram %s was deleted, but its "
+            "Storage object could not be removed; orphan candidate path=%s",
+            pictogram_id,
+            storage_path,
+        )
 
     return None

@@ -265,6 +265,20 @@ def _plan_category_sync(
         if category.catalog_key is not None
         and category.catalog_key not in manifest_keys
     ]
+
+    for category in categories_to_deactivate:
+        custom_pictograms = db.execute(
+            select(Pictogram).where(
+                Pictogram.profile_id.is_not(None),
+                Pictogram.category_id == category.id,
+            )
+        ).scalars().all()
+        if custom_pictograms:
+            raise CatalogManifestConflictError(
+                f'A categoria "{category.name}" não pode ser desativada: '
+                "seus pictogramas personalizados precisam ser reclassificados."
+            )
+
     return planned, categories_to_deactivate
 
 

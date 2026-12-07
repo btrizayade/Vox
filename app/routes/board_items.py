@@ -176,9 +176,10 @@ def add_board_item(
             detail="Pictograma nao encontrado.",
         )
 
-    # A desativacao do catalogo bloqueia somente novos usos institucionais.
-    if pictogram.profile_id is None and (
-        not pictogram.is_active or not category_is_active
+    # Categorias inativas não aceitam novas inclusões de nenhum tipo.
+    # A flag do pictograma só se aplica aos registros institucionais.
+    if not category_is_active or (
+        pictogram.profile_id is None and not pictogram.is_active
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

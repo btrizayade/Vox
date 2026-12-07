@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "categories": [
+    {
+      "catalog_key": "rotina",
+      "name": "Rotina"
+    },
+    {
+      "catalog_key": "alimentacao",
+      "name": "Alimentação"
+    },
+    {
+      "catalog_key": "higiene",
+      "name": "Higiene"
+    },
+    {
+      "catalog_key": "escola",
+      "name": "Escola"
+    },
+    {
+      "catalog_key": "esportes",
+      "name": "Esportes"
+    },
+    {
+      "catalog_key": "sentimentos",
+      "name": "Sentimentos"
+    },
+    {
+      "catalog_key": "numeros",
+      "name": "Números"
+    }
+  ],
+  "pictograms": []
+}

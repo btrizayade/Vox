@@ -1,6 +1,7 @@
 import hashlib
 import io
 import re
+import unicodedata
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -43,6 +44,9 @@ _IMAGE_FILE_EXTENSIONS = {
 }
 _CUSTOM_STORAGE_PATH_PATTERN = re.compile(
     r"^[1-9][0-9]*/[0-9a-f]{32}\.webp$"
+)
+_CUSTOM_LEGACY_DELETE_PATH_PATTERN = re.compile(
+    r"^(?P<profile_id>[1-9][0-9]*)/(?P<filename>[^/]+\.webp)$"
 )
 
 
@@ -87,7 +91,7 @@ def _validate_pictogram_storage_path(
     bucket_name: str,
     expected_profile_id: int | None,
 ) -> None:
-    """Reject malformed object keys before asking Storage to sign them."""
+    """Validate canonical object keys before accessing Storage."""
     if (
         not isinstance(storage_path, str)
         or not storage_path
@@ -143,6 +147,59 @@ def _validate_pictogram_storage_path(
     raise ValueError("O bucket informado não é válido para pictogramas.")
 
 
+def validate_custom_pictogram_delete_path(
+    storage_path: str,
+    expected_profile_id: int,
+) -> None:
+    """Validate canonical or safe legacy custom paths before deletion."""
+    if (
+        isinstance(expected_profile_id, bool)
+        or not isinstance(expected_profile_id, int)
+        or expected_profile_id <= 0
+    ):
+        raise ValueError(
+            "profile_id esperado é obrigatório para imagens personalizadas."
+        )
+
+    # Keep the canonical path policy identical to reads and uploads.
+    try:
+        _validate_pictogram_storage_path(
+            storage_path,
+            CUSTOM_BUCKET_NAME,
+            expected_profile_id,
+        )
+        return
+    except ValueError:
+        pass
+
+    if (
+        not isinstance(storage_path, str)
+        or not storage_path
+        or storage_path != storage_path.strip()
+        or storage_path.startswith("/")
+        or "\\" in storage_path
+        or any(unicodedata.category(character) == "Cc" for character in storage_path)
+        or any(segment in {"", ".", ".."} for segment in storage_path.split("/"))
+    ):
+        raise ValueError("O caminho personalizado no Storage é inválido.")
+
+    match = _CUSTOM_LEGACY_DELETE_PATH_PATTERN.fullmatch(storage_path)
+    if match is None:
+        raise ValueError("O caminho personalizado no Storage é inválido.")
+    if match.group("profile_id") != str(expected_profile_id):
+        raise ValueError(
+            "O caminho da imagem personalizada não pertence ao perfil."
+        )
+
+    filename_stem = match.group("filename")[:-len(".webp")]
+    if (
+        not filename_stem
+        or filename_stem.strip() != filename_stem
+        or not filename_stem.strip(".")
+    ):
+        raise ValueError("O caminho personalizado no Storage é inválido.")
+
+
 def resolve_pictogram_image(
     *,
     image_url: str | None,
@@ -170,6 +227,7 @@ def resolve_pictogram_image(
         return create_pictogram_signed_url(
             storage_path,
             bucket_name=bucket_name,
+            expected_profile_id=expected_profile_id,
         )
 
     if image_url:
@@ -286,10 +344,17 @@ def upload_pictogram_image(
     storage_path: str,
     content: bytes,
     bucket_name: str = CUSTOM_BUCKET_NAME,
+    *,
+    expected_profile_id: int | None = None,
 ) -> None:
     """Upload WebP and let Supabase client exceptions propagate unchanged."""
 
     _validate_bucket_name(bucket_name)
+    _validate_pictogram_storage_path(
+        storage_path,
+        bucket_name,
+        expected_profile_id,
+    )
     client = get_supabase_client()
 
     client.storage.from_(bucket_name).upload(
@@ -306,6 +371,8 @@ def upload_pictogram_image(
 def create_pictogram_signed_url(
     storage_path: str,
     bucket_name: str = CUSTOM_BUCKET_NAME,
+    *,
+    expected_profile_id: int | None = None,
 ) -> str:
     """Create a signed URL and reject invalid replies.
 
@@ -313,6 +380,11 @@ def create_pictogram_signed_url(
     """
 
     _validate_bucket_name(bucket_name)
+    _validate_pictogram_storage_path(
+        storage_path,
+        bucket_name,
+        expected_profile_id,
+    )
     client = get_supabase_client()
 
     response = client.storage.from_(bucket_name).create_signed_url(
@@ -338,10 +410,23 @@ def create_pictogram_signed_url(
 def delete_pictogram_image(
     storage_path: str,
     bucket_name: str = CUSTOM_BUCKET_NAME,
+    *,
+    expected_profile_id: int | None = None,
 ) -> None:
     """Delete from the selected bucket; propagate Supabase errors unchanged."""
 
     _validate_bucket_name(bucket_name)
+    if bucket_name == CUSTOM_BUCKET_NAME:
+        validate_custom_pictogram_delete_path(
+            storage_path,
+            expected_profile_id,
+        )
+    else:
+        _validate_pictogram_storage_path(
+            storage_path,
+            bucket_name,
+            expected_profile_id,
+        )
     client = get_supabase_client()
 
     client.storage.from_(bucket_name).remove(
@@ -349,10 +434,14 @@ def delete_pictogram_image(
     )
 
 
-def delete_custom_pictogram_image(storage_path: str) -> None:
+def delete_custom_pictogram_image(
+    storage_path: str,
+    expected_profile_id: int,
+) -> None:
     """Delete only from the custom bucket; propagate Supabase errors."""
 
     delete_pictogram_image(
         storage_path,
         bucket_name=CUSTOM_BUCKET_NAME,
+        expected_profile_id=expected_profile_id,
     )

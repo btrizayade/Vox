@@ -27,6 +27,7 @@ from app.services.pictogram_storage import (
     process_pictogram_image,
     resolve_pictogram_image,
     upload_pictogram_image,
+    validate_custom_pictogram_delete_path,
 )
 
 
@@ -59,11 +60,11 @@ def get_owned_profile(
     return db.execute(statement).scalar_one_or_none()
 
 
-def cleanup_storage_object(storage_path: str) -> None:
+def cleanup_storage_object(storage_path: str, expected_profile_id: int) -> None:
     """Tenta remover um arquivo enviado quando ocorre uma falha."""
 
     try:
-        delete_custom_pictogram_image(storage_path)
+        delete_custom_pictogram_image(storage_path, expected_profile_id)
     except Exception:
         logger.exception(
             "Failed to clean up storage object: %s",
@@ -210,9 +211,10 @@ async def create_custom_pictogram(
         upload_pictogram_image(
             storage_path,
             processed_image.content,
+            expected_profile_id=profile_id,
         )
     except Exception as error:
-        cleanup_storage_object(storage_path)
+        cleanup_storage_object(storage_path, profile_id)
 
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
@@ -237,7 +239,7 @@ async def create_custom_pictogram(
 
     except IntegrityError as error:
         db.rollback()
-        cleanup_storage_object(storage_path)
+        cleanup_storage_object(storage_path, profile_id)
 
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -246,7 +248,7 @@ async def create_custom_pictogram(
 
     except Exception:
         db.rollback()
-        cleanup_storage_object(storage_path)
+        cleanup_storage_object(storage_path, profile_id)
         raise
 
     return build_pictogram_response(
@@ -375,6 +377,14 @@ def delete_custom_pictogram(
             detail="O caminho da imagem não pertence ao perfil.",
         )
 
+    try:
+        validate_custom_pictogram_delete_path(storage_path, profile_id)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="O caminho da imagem no Storage é inválido.",
+        ) from error
+
     # 3. Verifica se o pictograma esta sendo utilizado.
     board_item = db.execute(
         select(BoardItem.id).where(
@@ -403,7 +413,7 @@ def delete_custom_pictogram(
 
     # 5. Depois remove o arquivo do Supabase.
     try:
-        delete_custom_pictogram_image(storage_path)
+        delete_custom_pictogram_image(storage_path, profile_id)
     except Exception:
         logger.exception(
             "Database record for custom pictogram %s was deleted, but its "

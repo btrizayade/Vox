@@ -20,7 +20,10 @@ from app.schemas.profile import (
     ProfileUpdate,
     ProfileResponse,
 )
-from app.services.pictogram_storage import delete_custom_pictogram_image
+from app.services.pictogram_storage import (
+    delete_custom_pictogram_image,
+    validate_custom_pictogram_delete_path,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +157,26 @@ def delete_profile(
         )
     ).scalars().all()
 
+    # Validate every stored object key before deleting any database records.
+    profile_prefix = f"{profile_id}/"
+    for storage_path in storage_paths:
+        if (
+            not storage_path.startswith(profile_prefix)
+            or "/" in storage_path[len(profile_prefix):]
+            or "\\" in storage_path
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="O caminho da imagem não pertence ao perfil.",
+            )
+        try:
+            validate_custom_pictogram_delete_path(storage_path, profile_id)
+        except ValueError as error:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="O caminho da imagem no Storage é inválido.",
+            ) from error
+
     # 3. Busca as pranchas pertencentes ao perfil.
     board_ids = db.execute(
         select(Board.id).where(
@@ -218,7 +241,7 @@ def delete_profile(
             continue
 
         try:
-            delete_custom_pictogram_image(storage_path)
+            delete_custom_pictogram_image(storage_path, profile_id)
         except Exception:
             logger.exception(
                 "Profile %s was deleted, but its custom pictogram Storage "

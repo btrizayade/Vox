@@ -125,47 +125,145 @@ def _validate_pictogram_entries(
         category_names.add(name_key)
 
 
-def _plan_category_sync(db, categories):
+def _plan_category_sync(
+    db,
+    categories,
+    legacy_category_id_map: dict[int, str] | None = None,
+):
+    existing_categories = db.execute(select(Category)).scalars().all()
+    categories_by_id = {category.id: category for category in existing_categories}
+    categories_by_key = {}
+    categories_by_name = {}
+
+    for category in existing_categories:
+        if category.catalog_key is not None:
+            if category.catalog_key in categories_by_key:
+                raise CatalogManifestConflictError(
+                    f"Mais de uma categoria usa catalog_key "
+                    f"'{category.catalog_key}'."
+                )
+            categories_by_key[category.catalog_key] = category
+        if category.name in categories_by_name:
+            raise CatalogManifestConflictError(
+                f"Mais de uma categoria usa o nome '{category.name}'."
+            )
+        categories_by_name[category.name] = category
+
+    manifest_by_key = {
+        entry["catalog_key"]: entry
+        for entry in categories
+    }
+    mapped_categories_by_key = {}
+    if legacy_category_id_map is not None:
+        if not isinstance(legacy_category_id_map, dict):
+            raise ValueError("legacy_category_id_map deve ser um dicionário.")
+
+        mapped_ids = set()
+        mapped_keys = set()
+        for category_id, catalog_key in legacy_category_id_map.items():
+            if (
+                isinstance(category_id, bool)
+                or not isinstance(category_id, int)
+                or category_id <= 0
+            ):
+                raise ValueError(
+                    "Os IDs de legacy_category_id_map devem ser inteiros positivos."
+                )
+            if category_id in mapped_ids:
+                raise ValueError(
+                    f"O ID de categoria {category_id} está repetido no mapeamento."
+                )
+            mapped_ids.add(category_id)
+
+            if (
+                not isinstance(catalog_key, str)
+                or catalog_key not in manifest_by_key
+            ):
+                raise ValueError(
+                    f"A catalog_key {catalog_key!r} do mapeamento não existe "
+                    "no manifesto."
+                )
+            if catalog_key in mapped_keys:
+                raise ValueError(
+                    f"A catalog_key '{catalog_key}' está repetida no mapeamento."
+                )
+            mapped_keys.add(catalog_key)
+
+            category = categories_by_id.get(category_id)
+            if category is None:
+                raise ValueError(
+                    f"A categoria ID {category_id} do mapeamento não existe."
+                )
+            if category.catalog_key is not None:
+                raise CatalogManifestConflictError(
+                    f"A categoria ID {category_id} já possui catalog_key "
+                    f"'{category.catalog_key}' e não é legada."
+                )
+
+            key_owner = categories_by_key.get(catalog_key)
+            if key_owner is not None and key_owner.id != category_id:
+                raise CatalogManifestConflictError(
+                    f"A catalog_key '{catalog_key}' já pertence à categoria "
+                    f"ID {key_owner.id}, não à categoria ID {category_id}."
+                )
+
+            manifest_name = manifest_by_key[catalog_key]["name"]
+            name_owner = categories_by_name.get(manifest_name)
+            if name_owner is not None and name_owner.id != category_id:
+                raise CatalogManifestConflictError(
+                    f"O nome '{manifest_name}' da categoria '{catalog_key}' "
+                    f"já pertence à categoria ID {name_owner.id}."
+                )
+
+            mapped_categories_by_key[catalog_key] = category
+
     planned = []
     for entry in categories:
-        category_by_key = db.execute(
-            select(Category).where(Category.catalog_key == entry["catalog_key"])
-        ).scalar_one_or_none()
-        category_by_name = db.execute(
-            select(Category).where(Category.name == entry["name"])
-        ).scalar_one_or_none()
+        catalog_key = entry["catalog_key"]
+        category_by_key = categories_by_key.get(catalog_key)
+        mapped_category = mapped_categories_by_key.get(catalog_key)
+        if (
+            category_by_key is not None
+            and mapped_category is not None
+            and category_by_key.id != mapped_category.id
+        ):
+            raise CatalogManifestConflictError(
+                f"A catalog_key '{catalog_key}' já está associada a outra "
+                "categoria."
+            )
 
-        if category_by_key is None and category_by_name is not None:
+        category = mapped_category or category_by_key
+        category_by_name = categories_by_name.get(entry["name"])
+
+        if category is None and category_by_name is not None:
             raise CatalogManifestConflictError(
                 f"A categoria do manifesto '{entry['name']}' (catalog_key="
-                f"'{entry['catalog_key']}') conflita com o registro ID "
+                f"'{catalog_key}') conflita com o registro ID "
                 f"{category_by_name.id}, cuja catalog_key é "
                 f"{category_by_name.catalog_key!r}. Informe um mapeamento "
                 "explícito por ID; a seed não associa registros pelo nome."
             )
 
         if (
-            category_by_key is not None
+            category is not None
             and category_by_name is not None
-            and category_by_name.id != category_by_key.id
+            and category_by_name.id != category.id
         ):
             raise CatalogManifestConflictError(
-                f"A categoria com catalog_key '{entry['catalog_key']}' "
-                f"conflita com o nome '{entry['name']}' usado pelo registro "
-                f"ID {category_by_name.id}. Informe um mapeamento explícito "
+                f"A categoria com catalog_key '{catalog_key}' conflita com "
+                f"o nome '{entry['name']}' usado pelo registro ID "
+                f"{category_by_name.id}. Informe um mapeamento explícito "
                 "por ID antes de sincronizar."
             )
 
-        planned.append((entry, category_by_key))
+        planned.append((entry, category))
 
     manifest_keys = {entry["catalog_key"] for entry, _ in planned}
-    existing_catalog_categories = db.execute(
-        select(Category).where(Category.catalog_key.is_not(None))
-    ).scalars().all()
     categories_to_deactivate = [
         category
-        for category in existing_catalog_categories
-        if category.catalog_key not in manifest_keys
+        for category in existing_categories
+        if category.catalog_key is not None
+        and category.catalog_key not in manifest_keys
     ]
     return planned, categories_to_deactivate
 
@@ -246,6 +344,7 @@ def seed_catalog(
     db,
     manifest: dict[str, Any] | None = None,
     *,
+    legacy_category_id_map: dict[int, str] | None = None,
     _sync_pictograms: bool = True,
 ) -> None:
     """Preflight and synchronize categories and institutional pictograms."""
@@ -262,7 +361,11 @@ def seed_catalog(
         {"lock_key": CATALOG_SYNC_LOCK_KEY},
     )
 
-    category_plan, categories_to_deactivate = _plan_category_sync(db, categories)
+    category_plan, categories_to_deactivate = _plan_category_sync(
+        db,
+        categories,
+        legacy_category_id_map,
+    )
     if _sync_pictograms:
         pictogram_plan, pictograms_to_deactivate = _plan_pictogram_sync(
             db,
@@ -284,6 +387,7 @@ def seed_catalog(
             )
             db.add(category)
         else:
+            category.catalog_key = entry["catalog_key"]
             category.name = entry["name"]
         categories_by_key[entry["catalog_key"]] = category
 
@@ -303,15 +407,21 @@ def seed_catalog(
     db.flush()
 
 
-def seed_categories(db, categories: list[dict[str, str]] | None = None) -> None:
+def seed_categories(
+    db,
+    categories: list[dict[str, str]] | None = None,
+    *,
+    legacy_category_id_map: dict[int, str] | None = None,
+) -> None:
     """Backward-compatible category-only entry point used by existing tests."""
     if categories is None:
-        seed_catalog(db)
+        seed_catalog(db, legacy_category_id_map=legacy_category_id_map)
         return
 
     seed_catalog(
         db,
         {"version": 1, "categories": categories, "pictograms": []},
+        legacy_category_id_map=legacy_category_id_map,
         _sync_pictograms=False,
     )
 
@@ -352,13 +462,16 @@ def _get_session_factory():
     return SessionLocal, None
 
 
-def seed() -> None:
+def seed(
+    *,
+    legacy_category_id_map: dict[int, str] | None = None,
+) -> None:
     session_factory, owned_engine = _get_session_factory()
     db = None
 
     try:
         db = session_factory()
-        seed_categories(db)
+        seed_categories(db, legacy_category_id_map=legacy_category_id_map)
         db.commit()
     except Exception:
         if db is not None:

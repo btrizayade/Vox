@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import DateTime, Integer, String
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database.base import Base
 
@@ -32,4 +32,16 @@ class User(Base):
         default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
         nullable=False
     )
-    
+
+    profile_creation_version: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    profiles: Mapped[list["Profile"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+

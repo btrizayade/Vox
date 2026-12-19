@@ -21,7 +21,20 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+USE_DEV_DATABASE = os.getenv("ALEMBIC_USE_DEV_DATABASE", "").lower() in {
+    "1",
+    "true",
+    "yes",
+}
+
+if USE_DEV_DATABASE:
+    DATABASE_URL = os.getenv("DATABASE_URL_DEV")
+    if not DATABASE_URL:
+        raise RuntimeError(
+            "ALEMBIC_USE_DEV_DATABASE foi solicitado, mas DATABASE_URL_DEV não está definida."
+        )
+else:
+    DATABASE_URL = os.getenv("DATABASE_URL")
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

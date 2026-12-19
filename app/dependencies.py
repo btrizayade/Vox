@@ -1,3 +1,5 @@
+import re
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
@@ -13,10 +15,7 @@ oauth2_scheme = OAuth2PasswordBearer(
 )
 
 
-def get_current_user(
-    token: str = Depends(oauth2_scheme),
-    db: Session = Depends(get_db),
-):
+def _get_authenticated_user_id(token: str) -> int:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Token inválido ou expirado.",
@@ -24,22 +23,40 @@ def get_current_user(
 
     try:
         payload = decode_access_token(token)
+        subject = payload.get("sub")
+        if not isinstance(subject, str) or re.fullmatch(
+            r"[1-9][0-9]*",
+            subject,
+        ) is None:
+            raise ValueError("O claim sub deve ser um ID decimal positivo.")
+        return int(subject)
+    except Exception as error:
+        raise credentials_exception from error
 
-        user_id = payload.get("sub")
 
-        if user_id is None:
-            raise credentials_exception
-
-    except Exception:
-        raise credentials_exception
+def get_current_user(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+):
+    user_id = _get_authenticated_user_id(token)
 
     user = (
         db.query(User)
-        .filter(User.id == int(user_id))
+        .filter(User.id == user_id)
         .first()
     )
 
     if user is None:
-        raise credentials_exception
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token inválido ou expirado.",
+        )
 
     return user
+
+
+def get_authenticated_user_id(
+    token: str = Depends(oauth2_scheme),
+) -> int:
+    """Validate the existing access token without opening a database session."""
+    return _get_authenticated_user_id(token)

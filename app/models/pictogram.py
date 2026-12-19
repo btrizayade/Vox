@@ -3,11 +3,15 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     CheckConstraint,
+    Boolean,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
+    text,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -21,14 +25,30 @@ class Pictogram(Base):
         CheckConstraint(
             "(profile_id IS NULL AND image_url IS NOT NULL "
             "AND storage_path IS NULL AND content_hash IS NULL) OR "
+            "(profile_id IS NULL AND image_url IS NULL "
+            "AND storage_path IS NOT NULL AND content_hash IS NULL) OR "
             "(profile_id IS NOT NULL AND image_url IS NULL "
             "AND storage_path IS NOT NULL)",
             name="ck_pictograms_image_source_by_owner",
+        ),
+        CheckConstraint(
+            "profile_id IS NULL OR catalog_key IS NULL",
+            name="ck_pictograms_custom_catalog_key_null",
+        ),
+        CheckConstraint(
+            "catalog_key IS NULL OR length(trim(catalog_key)) > 0",
+            name="ck_pictograms_catalog_key_nonempty",
         ),
         UniqueConstraint(
             "profile_id",
             "content_hash",
             name="uq_pictograms_profile_content_hash",
+        ),
+        Index(
+            "uq_pictograms_institutional_catalog_key",
+            "catalog_key",
+            unique=True,
+            postgresql_where=text("profile_id IS NULL AND catalog_key IS NOT NULL"),
         ),
     )
 
@@ -40,6 +60,18 @@ class Pictogram(Base):
     name: Mapped[str] = mapped_column(
         String(100),
         nullable=False,
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=true(),
+        nullable=False,
+    )
+
+    catalog_key: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
     )
 
     # URL externa dos pictogramas institucionais.

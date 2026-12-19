@@ -20,7 +20,9 @@ def get_categories(
     db: Session = Depends(get_db),
     current_user = Depends(get_current_user)):
     result = db.execute(
-        select(Category).order_by(Category.id)
+        select(Category)
+        .where(Category.is_active.is_(True))
+        .order_by(Category.id)
     )
 
     return result.scalars().all()
@@ -30,9 +32,13 @@ def get_categories(
 def get_category(
     category_id: int,
     db: Session = Depends(get_db),
+    current_user = Depends(get_current_user),
 ):
     result = db.execute(
-        select(Category).where(Category.id == category_id)
+        select(Category).where(
+            Category.id == category_id,
+            Category.is_active.is_(True),
+        )
     )
 
     category = result.scalar_one_or_none()

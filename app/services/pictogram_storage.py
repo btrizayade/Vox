@@ -29,6 +29,12 @@ SIGNED_URL_EXPIRATION = 3600
 
 ALLOWED_FORMATS = {"PNG", "JPEG", "WEBP"}
 
+_CUSTOM_STORAGE_PATH_PATTERN = re.compile(
+    r"^[1-9][0-9]*/[0-9a-f]{32}\.webp$"
+)
+_CUSTOM_LEGACY_DELETE_PATH_PATTERN = re.compile(
+    r"^(?P<profile_id>[1-9][0-9]*)/(?P<filename>[^/]+\.webp)$"
+)
 _INSTITUTIONAL_KEY_PATTERN = re.compile(
     r"^[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?"
     r"\.[a-z0-9](?:[a-z0-9_-]{0,38}[a-z0-9])?$"
@@ -42,14 +48,6 @@ _IMAGE_FILE_EXTENSIONS = {
     "svg",
     "webp",
 }
-_CUSTOM_STORAGE_PATH_PATTERN = re.compile(
-    r"^[1-9][0-9]*/[0-9a-f]{32}\.webp$"
-)
-_CUSTOM_LEGACY_DELETE_PATH_PATTERN = re.compile(
-    r"^(?P<profile_id>[1-9][0-9]*)/(?P<filename>[^/]+\.webp)$"
-)
-
-
 @dataclass(frozen=True)
 class ProcessedImage:
     content: bytes
@@ -99,8 +97,8 @@ def _validate_pictogram_storage_path(
         or storage_path != storage_path.strip()
         or storage_path.startswith("/")
         or "\\" in storage_path
-            or any(
-                segment in {"", ".", ".."}
+        or any(
+            segment in {"", ".", ".."}
                 for segment in storage_path.split("/")
             )
     ):
@@ -178,7 +176,10 @@ def validate_custom_pictogram_delete_path(
         or storage_path != storage_path.strip()
         or storage_path.startswith("/")
         or "\\" in storage_path
-        or any(unicodedata.category(character) == "Cc" for character in storage_path)
+        or any(
+            unicodedata.category(character) == "Cc"
+            for character in storage_path
+        )
         or any(segment in {"", ".", ".."} for segment in storage_path.split("/"))
     ):
         raise ValueError("O caminho personalizado no Storage é inválido.")
@@ -198,42 +199,6 @@ def validate_custom_pictogram_delete_path(
         or not filename_stem.strip(".")
     ):
         raise ValueError("O caminho personalizado no Storage é inválido.")
-
-
-def resolve_pictogram_image(
-    *,
-    image_url: str | None,
-    storage_path: str | None,
-    bucket_name: str | None = None,
-    expected_profile_id: int | None = None,
-) -> str:
-    """Return the legacy URL or a signed URL for the stored image.
-
-    A bucket is mandatory for Storage paths; legacy external URLs need none.
-    Custom Storage paths also require the owning profile ID to match the
-    path prefix. Institutional paths do not require a profile ID.
-    """
-
-    if storage_path is not None:
-        if not bucket_name:
-            raise ValueError(
-                "bucket_name é obrigatório para imagens no Storage."
-            )
-        _validate_pictogram_storage_path(
-            storage_path,
-            bucket_name,
-            expected_profile_id,
-        )
-        return create_pictogram_signed_url(
-            storage_path,
-            bucket_name=bucket_name,
-            expected_profile_id=expected_profile_id,
-        )
-
-    if image_url:
-        return image_url
-
-    raise ValueError("O pictograma não possui uma fonte de imagem válida.")
 
 
 def process_pictogram_image(
@@ -405,6 +370,85 @@ def create_pictogram_signed_url(
         )
 
     return signed_url.strip()
+
+
+def resolve_pictogram_image(
+    *,
+    image_url: str | None,
+    storage_path: str | None,
+    bucket_name: str | None = None,
+    expected_profile_id: int | None = None,
+) -> str:
+    """Resolve an external image URL or a validated Storage path."""
+    if storage_path is not None:
+        if not isinstance(storage_path, str) or not storage_path.strip():
+            raise ValueError("O caminho da imagem no Storage é inválido.")
+        if not bucket_name:
+            raise ValueError(
+                "bucket_name é obrigatório para imagens no Storage."
+            )
+        _validate_bucket_name(bucket_name)
+        _validate_pictogram_storage_path(
+            storage_path,
+            bucket_name,
+            expected_profile_id,
+        )
+        return create_pictogram_signed_url(
+            storage_path,
+            bucket_name=bucket_name,
+            expected_profile_id=expected_profile_id,
+        )
+
+    if not isinstance(image_url, str) or not image_url.strip():
+        raise ValueError("O pictograma não possui uma fonte de imagem válida.")
+
+    from ipaddress import ip_address
+    from urllib.parse import urlsplit
+
+    external_url = image_url.strip()
+    try:
+        parsed_url = urlsplit(external_url)
+        hostname = parsed_url.hostname
+        parsed_url.port  # Parse the port to reject malformed values.
+    except ValueError as error:
+        raise ValueError("A URL externa do pictograma é inválida.") from error
+
+    if (
+        parsed_url.scheme.lower() not in {"http", "https"}
+        or not parsed_url.netloc
+        or not hostname
+    ):
+        raise ValueError("A URL externa do pictograma é inválida.")
+
+    try:
+        ip_address(hostname)
+    except ValueError:
+        dns_hostname = hostname[:-1] if hostname.endswith(".") else hostname
+        labels = dns_hostname.split(".")
+        if not dns_hostname or len(dns_hostname) > 253:
+            raise ValueError("A URL externa do pictograma é inválida.")
+
+        for label in labels:
+            try:
+                ascii_label = label.encode("idna").decode("ascii")
+            except UnicodeError as error:
+                raise ValueError(
+                    "A URL externa do pictograma é inválida."
+                ) from error
+
+            if (
+                not ascii_label
+                or len(ascii_label.encode("ascii")) > 63
+                or ascii_label.startswith("-")
+                or ascii_label.endswith("-")
+                or not all(
+                    character in "abcdefghijklmnopqrstuvwxyz0123456789-"
+                    for character in ascii_label
+                )
+            ):
+                raise ValueError("A URL externa do pictograma é inválida.")
+
+    return external_url
 
 
 def delete_pictogram_image(

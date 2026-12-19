@@ -60,7 +60,10 @@ def get_owned_profile(
     return db.execute(statement).scalar_one_or_none()
 
 
-def cleanup_storage_object(storage_path: str, expected_profile_id: int) -> None:
+def cleanup_storage_object(
+    storage_path: str,
+    expected_profile_id: int,
+) -> None:
     """Tenta remover um arquivo enviado quando ocorre uma falha."""
 
     try:
@@ -132,6 +135,7 @@ async def create_custom_pictogram(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="O nome do pictograma nao pode estar vazio.",
         )
+
     # 1. Bloqueia o perfil durante a operacao.
     # Isso protege o limite contra uploads simultaneos.
     profile = get_owned_profile(
@@ -263,8 +267,10 @@ async def create_custom_pictogram(
 )
 def list_profile_pictograms(
     profile_id: int,
-    category_id: int | None = Query(default=None),
-    search: str | None = Query(default=None),
+    category_id: int | None = Query(default=None, gt=0),
+    search: str | None = Query(default=None, max_length=100),
+    limit: int = Query(default=50, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -311,11 +317,17 @@ def list_profile_pictograms(
         )
 
     if search is not None:
+        search = search.strip()
+
+    if search:
         statement = statement.where(
             Pictogram.name.ilike(f"%{search}%"),
         )
 
-    rows = db.execute(statement).all()
+    # 3. Aplica a paginacao depois dos filtros.
+    rows = db.execute(
+        statement.offset(offset).limit(limit)
+    ).all()
 
     return [
         build_pictogram_response(
@@ -412,6 +424,8 @@ def delete_custom_pictogram(
         ) from error
 
     # 5. Depois remove o arquivo do Supabase.
+    # Se a remocao falhar, o registro ja foi excluido do banco.
+    # O erro fica registrado para uma futura limpeza do Storage.
     try:
         delete_custom_pictogram_image(storage_path, profile_id)
     except Exception:
